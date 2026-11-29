@@ -1,0 +1,11 @@
+3488fa998b3ce054097d2d98ec027730ea3f2db5b2393dd6d2e9980bd2b69b69 *ubuntu-22.04-minimal-cloudimg-amd64-root.manifest
+3488fa998b3ce054097d2d98ec027730ea3f2db5b2393dd6d2e9980bd2b69b69 *ubuntu-22.04-minimal-cloudimg-amd64.squashfs.manifest
+44903f9e7d066acc0ac4159d5bc667b173f10a2c2e7cf72dc09b0dafae6ffc2a *ubuntu-22.04-minimal-cloudimg-amd64.squashfs
+4f922ddb814eb40a0b16469d0aaf5a01d276014c1ea19dea64a0b074bf7f8c0f *ubuntu-22.04-minimal-cloudimg-amd64-azure.vhd.tar.gz
+615a64a0350b595afded2b09b79cb389feaf1ba33f581f957bb1a4b9536cea26 *ubuntu-22.04-minimal-cloudimg-amd64-root.tar.xz
+7a15a38b146eeea60bd5d67fc41d8a600acce489278f23528a4bb15c3d0a9830 *ubuntu-22.04-minimal-cloudimg-amd64-lxd.tar.xz
+8d384b752b5266b943d020c0804484b4cc3068350584cc10e299e6ea2569ab17 *ubuntu-22.04-minimal-cloudimg-amd64.manifest
+8f47444392c8a4f40fdee2902ef8f8345b4534b12d5458caaa631fedf411efb5 *ubuntu-22.04-minimal-cloudimg-amd64.img
+9e3c7357967d3debaabdcd8f156f5e8178a2d5b547c87263f2e8602bc50d45ad *ubuntu-22.04-minimal-cloudimg-amd64.release.20261113.20261123.image_changelog.json
+d39961e49024a4506b6b582459ea36068243a80bcb377982ca58af184c0426a7 *ubuntu-22.04-minimal-cloudimg-amd64.daily.20261117.20261123.image_changelog.json
+d57b76c2f2c5cbe95ffc9e210ffc037749b7a07c2ba54fc9f15c2d606d9a5a8b *ubuntu-22.04-minimal-cloudimg-amd64-azure.vhd.manifest

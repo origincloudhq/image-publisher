@@ -1,2 +1,149 @@
 # image-publisher
+
 Publishes vendors' cloud images, unchanged and signature-checked, as Origin Cloud public image families, and keeps them current.
+
+A *family* is a stable name such as `ubuntu-24-04` that launches the family's current image. This repository notices a new vendor build, checks that it really is the vendor's, publishes it, probes it and promotes it. This first part covers the vendor side: the catalog, finding each family's newest build, and checking its signature and digest. Publishing, probing and promoting come in later changes.
+
+## What `check` does
+
+```
+image-publisher check [--catalog catalog.yaml] [--published digests.json]
+                      [--family <slug>]... [--verify-download]
+```
+
+For every family in the catalog it:
+
+1. fetches the vendor's checksum file and its signature, and verifies the signature against the key pinned in this repository;
+2. finds the newest build and its **dated, unchanging URL**, never a moving name such as `latest` or `current`;
+3. reports the family, URL, SHA-256 digest, build date and verification result as JSON.
+
+The exit status is `0` when every family is verified, `1` when any is not, `2` for a usage or catalog error. One family failing never stops the others from being checked.
+
+```json
+{
+  "families": [
+    {
+      "family": "almalinux-9",
+      "url": "https://repo.almalinux.org/almalinux/9/cloud/x86_64/images/AlmaLinux-9-GenericCloud-9.9-20261116.x86_64.qcow2",
+      "sha256": "50e428e36083531995df84302268b95f0bf30db1d5e6b931f73dc40642dd77bb",
+      "build_date": "2026-11-16",
+      "verification": {
+        "status": "verified",
+        "reason": "signature of …/CHECKSUM checks against pinned key BF18AC2876178908D6E71267D36CB86CB86B3716"
+      }
+    }
+  ]
+}
+```
+
+### Verification result
+
+| `status` | Meaning | `sha256` |
+|---|---|---|
+| `verified` | The checksum file's signature checks against the pinned key, and the digest comes from that file. (A `build` source is verified by the digest pinned in the catalog.) | reported |
+| `unverified` | The source has no signature to check. It is never treated as good. | reported, not to be trusted |
+| `failed` | The check ran and failed: a changed checksum file, a missing, forged or unreadable signature, a pinned key that does not match its fingerprint, an image the signed file does not list, an unreachable file. `reason` says which. | withheld |
+
+A signature that the catalog expects but the vendor does not serve (HTTP 404) is `failed`, not `unverified`: a stripped signature must not downgrade a family. `unverified` is only for a catalog entry that has no `signature` at all.
+
+### New builds: `--published`
+
+`--published <file>` takes the digest last published per family, a JSON (or YAML) map of slug to SHA-256, optionally prefixed `sha256:`:
+
+```json
+{ "ubuntu-24-04": "04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94" }
+```
+
+Each family then also reports `published_sha256` and `new_build_waiting`. A new build is waiting only when the newest build is **verified** and its digest differs from the published one (or nothing was published yet). An unverified or failed build never waits.
+
+### Ubuntu: why was this build made?
+
+Ubuntu publishes a new build only when it carries a security update, otherwise at most once a week. For Ubuntu families `check` adds a `release` section, comparing the build's package manifest with the previous build's:
+
+```json
+"release": { "previous_build": "release-20261106", "days_since_previous": 3,
+             "changed_packages": 1, "reason": "security" }
+```
+
+* `security`: built less than a week after the previous build, with changed packages. Ubuntu does that only for a security update.
+* `scheduled`: built a week or more after the previous one, with changed packages: the weekly build.
+* `unknown`: the manifests could not be compared (or show no change).
+
+The manifests do not mark security updates, so the reason is **inferred from that cadence**, not read from the manifests. Both manifests are used only if they match the digests listed in their own build's signature-checked `SHA256SUMS`.
+
+### `--verify-download`
+
+Downloads each image and hashes it, to prove the reported URL serves the reported digest (a mismatch fails the family). It transfers gigabytes, so it is opt-in.
+
+## The catalog
+
+`catalog.yaml` has one entry per family:
+
+```yaml
+- slug: almalinux-9          # the family's stable name
+  default_user: almalinux
+  boot_volume_gib: 10
+  source:
+    kind: vendor             # or: build
+    layout: dated_files      # or: release_dirs
+    index_url: https://repo.almalinux.org/almalinux/9/cloud/x86_64/images/
+    image: '^AlmaLinux-9-GenericCloud-\d+\.\d+-(?P<date>\d{8})\.x86_64\.qcow2$'
+    checksum_file: CHECKSUM
+    signature:
+      kind: detached         # or: inline
+      file: CHECKSUM.asc
+      key: {file: keys/almalinux-9.asc, fingerprint: BF18AC2876178908D6E71267D36CB86CB86B3716}
+```
+
+Two kinds of source:
+
+* **`vendor`**: an index URL, the checksum file, its signature, and the vendor's signing key pinned in the repository (key file and fingerprint). The key file must have exactly the pinned fingerprint, or the family fails.
+* **`build`**: an artifact URL and its SHA-256 digest (`url`, `sha256`). It is for our own build pipeline's images, which will be published the same way. The code supports it; the catalog does not use it yet.
+
+Vendor layouts:
+
+| `layout` | Builds are | Used by |
+|---|---|---|
+| `release_dirs` | `release-<date>[.<rev>]/` directories under `index_url`, each with the image (`image` is its file name), the checksum file and its signature. The daily `current/` build is not a `release-*` directory and is never used. `manifest` names the package manifest for the Ubuntu check above. | Ubuntu |
+| `dated_files` | dated files next to a moving `latest` name. `image` is a regular expression with a `date` group (`YYYYMMDD`) and optionally `rev`; the `latest` name has no date and never matches. | AlmaLinux, Rocky Linux |
+
+`{image}` in `checksum_file` or a signature `file` stands for the build's file name (Rocky publishes a checksum and signature per image). Signatures are either `detached` (a separate file) or `inline` (the checksum file is clear-signed). Checksum files may be in the GNU format (`<digest> *<name>`) or the BSD format (`SHA256 (<name>) = <digest>`). A URL containing `latest` or `current` is refused wherever it would be reported.
+
+| Family | Source | User | Boot volume |
+|---|---|---|---|
+| `ubuntu-24-04` | Ubuntu 24.04 server cloud image | `ubuntu` | 4 GiB |
+| `ubuntu-22-04` | Ubuntu 22.04 server cloud image | `ubuntu` | 4 GiB |
+| `ubuntu-24-04-minimal` | Ubuntu 24.04 Minimal | `ubuntu` | 4 GiB |
+| `ubuntu-22-04-minimal` | Ubuntu 22.04 Minimal | `ubuntu` | 4 GiB |
+| `almalinux-9` | AlmaLinux 9 GenericCloud | `almalinux` | 10 GiB |
+| `rocky-9` | Rocky Linux 9 GenericCloud Base | `rocky` | 10 GiB |
+
+All are amd64.
+
+## Pinned keys
+
+The keys in [`keys/`](keys) are the only keys ever trusted; a signature by any other key fails. Replacing one is a reviewed change to this repository. The fingerprints are pinned in `catalog.yaml` too, and a key file with another fingerprint is refused. Key expiry and revocation are not evaluated.
+
+| File | Key | Fingerprint | Where it came from |
+|---|---|---|---|
+| `keys/ubuntu-cloud-image.asc` | UEC Image Automatic Signing Key `<cdimage@ubuntu.com>` | `D2EB 4462 6FDD C30B 513D 5BB7 1A5D 6C4C 7DB8 7C81` | Fetched from `keyserver.ubuntu.com` by the fingerprint that issues the signatures on Ubuntu's current `SHA256SUMS.gpg` files (the `issuer fpr` in the signature packet). Neither Ubuntu's site nor a distribution package was reachable when it was pinned, so it was not cross-checked against a vendor-published copy; compare it with the `ubuntu-cloudimage-keyring` package before relying on it. |
+| `keys/almalinux-9.asc` | AlmaLinux OS 9 `<packager@almalinux.org>` | `BF18 AC28 7617 8908 D6E7 1267 D36C B86C B86B 3716` | AlmaLinux's own key file, <https://repo.almalinux.org/almalinux/RPM-GPG-KEY-AlmaLinux-9>. It is the key that signs the `CHECKSUM` file. |
+| `keys/rocky-9.asc` | Rocky Enterprise Software Foundation, Release key 2022 `<releng@rockylinux.org>` | `21CB 256A E16F C54C 6E65 2949 702D 426D 350D 275D` | Rocky's own key file, <https://dl.rockylinux.org/pub/rocky/RPM-GPG-KEY-Rocky-9>. It signs the per-image `.CHECKSUM` files. |
+
+The AlmaLinux and Rocky keys were downloaded over HTTPS from the vendors' sites; the signatures they check are on the same hosts as the images, so the pinned copy is what separates "the vendor signed this" from "this host serves it".
+
+## Development
+
+```
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+The tests replay recorded vendor responses from `tests/fixtures/<host>/<path>` (a directory URL is stored as `index.html`), so they do not depend on the vendors being reachable. `scripts/record-fixtures.sh` refreshes the recording; review the diff, because the tests' expected builds and digests follow it. `tests/fixtures/inline` holds a throwaway key and a clear-signed checksum file for the inline-signature tests.
+
+CI (`.github/workflows/ci.yml`) runs fmt, clippy and the tests, builds the container image on every pull request, and publishes it to `ghcr.io/origincloudhq/image-publisher` from `main`. The image holds the binary, `catalog.yaml` and `keys/`:
+
+```
+docker run --rm ghcr.io/origincloudhq/image-publisher check
+```
