@@ -8,6 +8,7 @@ pub mod fetch;
 pub mod heartbeat;
 pub mod index;
 pub mod platform;
+pub mod probe;
 pub mod published;
 pub mod report;
 pub mod run;
