@@ -4,9 +4,14 @@
 pub mod catalog;
 pub mod check;
 pub mod checksum;
+pub mod cloud;
 pub mod fetch;
+pub mod heartbeat;
 pub mod index;
+pub mod platform;
+pub mod probe;
 pub mod published;
 pub mod report;
+pub mod run;
 pub mod signature;
 pub mod ubuntu;
