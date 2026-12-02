@@ -1,0 +1,20 @@
+[Unit]
+Description=Publish, probe and promote new vendor images
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# Six families, each with an import and a probe.
+TimeoutStartSec=8h
+ExecStartPre=-/usr/bin/docker rm -f image-publisher
+# The probe command is mounted from the host; see README.md.
+ExecStart=/usr/bin/docker run --rm --name image-publisher --pull always \
+  --network host \
+  --env-file /etc/image-publisher/env \
+  --env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
+  --volume /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro \
+  --volume /etc/image-publisher/probe:/app/probe:ro \
+  ghcr.io/origincloudhq/image-publisher:latest run
+ExecStopPost=-/usr/bin/docker rm -f image-publisher

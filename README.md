@@ -2,7 +2,7 @@
 
 Publishes vendors' cloud images, unchanged and signature-checked, as Origin Cloud public image families, and keeps them current.
 
-A *family* is a stable name such as `ubuntu-24-04` that launches the family's current image. This repository notices a new vendor build, checks that it really is the vendor's, publishes it, probes it and promotes it. This first part covers the vendor side: the catalog, finding each family's newest build, and checking its signature and digest. Publishing, probing and promoting come in later changes.
+A *family* is a stable name such as `ubuntu-24-04` that launches the family's current image. This repository notices a new vendor build, checks that it really is the vendor's, publishes it, probes it and promotes it. `check` covers the vendor side; `run` does the whole cycle.
 
 ## What `check` does
 
@@ -74,6 +74,51 @@ The manifests do not mark security updates, so the reason is **inferred from tha
 ### `--verify-download`
 
 Downloads each image and hashes it, to prove the reported URL serves the reported digest (a mismatch fails the family). It transfers gigabytes, so it is opt-in.
+
+## `run`: publish, probe, promote
+
+Once a day, for each family with a verified build:
+
+1. If a public image of the family already records the build's digest and was promoted (or since replaced), there is nothing to do.
+2. Otherwise the build is imported from its URL with its digest, snapshotted and registered as a public image that is **not** current.
+3. The image is probed.
+4. If the probe passes, it is promoted: it becomes current and the previous build is deprecated. If not, the family keeps its current image.
+
+No state is kept locally. An image that was published but never promoted is probed again on the next run instead of being published twice, so a failing probe keeps alerting. It also means a build that failed once and passes later is promoted.
+
+A failed import leaves its volume behind, and a failed registration its volume and snapshot; `run` does not delete them.
+
+| Setting (environment) | |
+|---|---|
+| `IMAGE_PUBLISHER_OPERATOR_URL` | the operator API |
+| `IMAGE_PUBLISHER_PROJECT`, `_ZONE`, `_ORGANIZATION` | the staging project and zone for imports, and the project's organisation id |
+| `IMAGE_PUBLISHER_PROBE_COMMAND` | the probe executable |
+| `IMAGE_PUBLISHER_HEARTBEAT_URL` | the heartbeat for alerts |
+| `IMAGE_PUBLISHER_STORAGE_URL`, `_METADATA_URL` | optional overrides |
+
+Tokens come from the instance's metadata service, so the instance must run as a service account that may import into the staging project and manage public images. No secret is stored. TLS trusts the system store (`SSL_CERT_FILE`).
+
+### The probe command
+
+`run` does not probe by itself, and **this repository does not ship a probe**. The configured executable takes no arguments, reads the image's id from `PROBE_IMAGE`, and writes exactly one `*.json` file into `PROBE_RESULTS_DIR`:
+
+```json
+{
+  "result": "failed",
+  "scenarios": [{"steps": [{"detail": "boots", "status": "failed", "error": "why"}], "cleanup": []}],
+  "run_errors": []
+}
+```
+
+The image passes only if `result` is `passed` and the exit status is 0. It must run inside the publisher's container, which has no shell.
+
+### Alerts
+
+After each finished run the heartbeat URL receives a `POST`. When anything needs attention it goes to `<url>/fail` with one line per problem: a failed signature or other check, a failed probe (naming the build and check), a failed platform call, and a build unpublished 7 days after its build date (2 days for a security build, Ubuntu only). Configure the heartbeat to expect a ping daily and alert after 2 days without one.
+
+### Deployment
+
+[`deploy/`](deploy) holds a systemd service and daily timer that run the container with host networking and the instance's trust store. Put the settings in `/etc/image-publisher/env` and the probe at `/etc/image-publisher/probe`, set `IMAGE_PUBLISHER_PROBE_COMMAND=/app/probe`, copy the units to `/etc/systemd/system/` and run `systemctl enable --now image-publisher.timer`.
 
 ## The catalog
 

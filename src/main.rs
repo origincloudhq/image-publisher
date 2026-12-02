@@ -1,13 +1,18 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use chrono::Utc;
+use clap::{Args, Parser, Subcommand};
 
 use image_publisher::catalog::Catalog;
 use image_publisher::check::{self, Options};
+use image_publisher::cloud::{Cloud, Config};
 use image_publisher::fetch::HttpFetch;
+use image_publisher::heartbeat::Heartbeat;
 use image_publisher::published::Published;
+use image_publisher::run as publisher;
 
 /// Keeps Origin Cloud's public image families current.
 #[derive(Parser)]
@@ -39,6 +44,51 @@ enum Command {
         #[arg(long)]
         verify_download: bool,
     },
+    /// Publish, probe and promote each family's new verified build, then
+    /// report to the heartbeat. Meant to run once a day.
+    ///
+    /// Prints a JSON report. The exit status is 1 when anything needs
+    /// attention.
+    Run(RunArgs),
+}
+
+#[derive(Args)]
+struct RunArgs {
+    /// The catalog file.
+    #[arg(long, default_value = "catalog.yaml")]
+    catalog: PathBuf,
+    /// The operator API's base URL.
+    #[arg(long, env = "IMAGE_PUBLISHER_OPERATOR_URL")]
+    operator_url: String,
+    /// The storage API's base URL.
+    #[arg(
+        long,
+        env = "IMAGE_PUBLISHER_STORAGE_URL",
+        default_value = "https://pvs.origincloudapis.eu"
+    )]
+    storage_url: String,
+    /// The instance metadata service.
+    #[arg(
+        long,
+        env = "IMAGE_PUBLISHER_METADATA_URL",
+        default_value = "http://169.254.169.254"
+    )]
+    metadata_url: String,
+    /// The staging project builds are imported into.
+    #[arg(long, env = "IMAGE_PUBLISHER_PROJECT")]
+    project: String,
+    /// The staging zone.
+    #[arg(long, env = "IMAGE_PUBLISHER_ZONE")]
+    zone: String,
+    /// The id of the staging project's organisation.
+    #[arg(long, env = "IMAGE_PUBLISHER_ORGANIZATION")]
+    organization: String,
+    /// The executable that probes an image. See README.md.
+    #[arg(long, env = "IMAGE_PUBLISHER_PROBE_COMMAND")]
+    probe_command: PathBuf,
+    /// Pinged after the run; `/fail` is appended when something is wrong.
+    #[arg(long, env = "IMAGE_PUBLISHER_HEARTBEAT_URL", hide_env_values = true)]
+    heartbeat_url: String,
 }
 
 fn main() -> ExitCode {
@@ -53,6 +103,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<ExitCode> {
     match Cli::parse().command {
+        Command::Run(args) => publish(args),
         Command::Check {
             catalog,
             published,
@@ -82,4 +133,33 @@ fn run() -> Result<ExitCode> {
             })
         }
     }
+}
+
+fn publish(args: RunArgs) -> Result<ExitCode> {
+    let catalog = Catalog::load(&args.catalog)?;
+    // A probe that cannot run would leave images published and never promoted.
+    if !args.probe_command.is_file() {
+        bail!("no probe command at {}", args.probe_command.display());
+    }
+    let checked = check::run(&HttpFetch::new(), &catalog, &[], &Options::default());
+    let cloud = Cloud::new(Config {
+        operator_url: args.operator_url,
+        storage_url: args.storage_url,
+        metadata_url: args.metadata_url,
+        project: args.project,
+        zone: args.zone,
+        organization: args.organization,
+        probe_command: args.probe_command,
+        poll_interval: Duration::from_secs(10),
+    });
+    let report = publisher::run(&cloud, &catalog, &checked, Utc::now().date_naive());
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    let problems = report.problems();
+    for problem in &problems {
+        eprintln!("{problem}");
+    }
+    Heartbeat::new(args.heartbeat_url)
+        .ping(&problems)
+        .context("the run finished but could not report it")?;
+    Ok(ExitCode::from(u8::from(!problems.is_empty())))
 }

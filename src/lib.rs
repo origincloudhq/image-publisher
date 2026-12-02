@@ -4,6 +4,7 @@
 pub mod catalog;
 pub mod check;
 pub mod checksum;
+pub mod cloud;
 pub mod fetch;
 pub mod heartbeat;
 pub mod index;
