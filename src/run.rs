@@ -1,4 +1,5 @@
-//! `run`: publish, probe and promote each family's new verified build.
+//! `run`: publish, probe and promote each family's new verified build, then
+//! delete its obsolete ones.
 //!
 //! No state is kept between runs: what is already published is read from the
 //! platform. A published build that was never promoted (its probe failed, or a
@@ -9,6 +10,7 @@ use chrono::NaiveDate;
 use serde::Serialize;
 
 use crate::catalog::Catalog;
+use crate::cleanup::{self, Cleanup};
 use crate::platform::{Build, Platform, ProbeCheck, State};
 use crate::report::{FamilyReport, ReleaseReason, Report, Status};
 
@@ -47,6 +49,8 @@ pub struct FamilyRun {
     pub outcome: Outcome,
     /// Set when the newest build has been waiting too long: its age in days.
     pub stale_days: Option<i64>,
+    /// What became of obsolete builds; `None` for a family not in the catalog.
+    pub cleanup: Option<Cleanup>,
 }
 
 #[derive(Debug, Serialize)]
@@ -83,6 +87,9 @@ impl RunReport {
                     f.family
                 ));
             }
+            for error in f.cleanup.iter().flat_map(|c| &c.errors) {
+                lines.push(format!("{}: cleanup: {error}", f.family));
+            }
         }
         lines
     }
@@ -106,6 +113,10 @@ pub fn run(
                 url: found.url.clone(),
                 stale_days: (!current).then(|| stale_days(found, today)).flatten(),
                 outcome,
+                // After publishing, and whatever came of it.
+                cleanup: catalog
+                    .family(&found.family)
+                    .map(|family| cleanup::run(platform, family)),
             }
         })
         .collect();

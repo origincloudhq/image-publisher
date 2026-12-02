@@ -11,6 +11,7 @@ use image_publisher::check::{self, Options};
 use image_publisher::cloud::{Cloud, Config};
 use image_publisher::fetch::HttpFetch;
 use image_publisher::heartbeat::Heartbeat;
+use image_publisher::metrics;
 use image_publisher::published::Published;
 use image_publisher::run as publisher;
 
@@ -44,8 +45,8 @@ enum Command {
         #[arg(long)]
         verify_download: bool,
     },
-    /// Publish, probe and promote each family's new verified build, then
-    /// report to the heartbeat. Meant to run once a day.
+    /// Publish, probe and promote each family's new verified build, delete
+    /// obsolete builds, then report to the heartbeat. Meant to run once a day.
     ///
     /// Prints a JSON report. The exit status is 1 when anything needs
     /// attention.
@@ -89,6 +90,10 @@ struct RunArgs {
     /// Pinged after the run; `/fail` is appended when something is wrong.
     #[arg(long, env = "IMAGE_PUBLISHER_HEARTBEAT_URL", hide_env_values = true)]
     heartbeat_url: String,
+    /// A Prometheus Pushgateway for the capacity metric; without it, none is
+    /// pushed.
+    #[arg(long, env = "IMAGE_PUBLISHER_METRICS_URL", hide_env_values = true)]
+    metrics_url: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -157,6 +162,16 @@ fn publish(args: RunArgs) -> Result<ExitCode> {
     let problems = report.problems();
     for problem in &problems {
         eprintln!("{problem}");
+    }
+    // For capacity planning only: a failed push is logged, not alerted on.
+    if let Some(gateway) = args.metrics_url.as_deref().filter(|u| !u.is_empty()) {
+        for f in &report.families {
+            if let Some(kept) = f.cleanup.as_ref().and_then(|c| c.kept)
+                && let Err(e) = metrics::push(gateway, &f.family, kept)
+            {
+                eprintln!("warning: {e:#}");
+            }
+        }
     }
     Heartbeat::new(args.heartbeat_url)
         .ping(&problems)

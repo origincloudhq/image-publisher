@@ -1,14 +1,17 @@
 //! The client of Origin Cloud's APIs: the storage API imports and snapshots a
-//! build, the operator API registers, lists and promotes public images.
+//! build and deletes snapshots, the operator API registers, lists, promotes and
+//! deletes public images.
 //!
 //! Both tokens come from the instance's metadata service, asked for before
 //! every call: it caches them, and the publisher keeps no credential. TLS
 //! trusts the system's store (`SSL_CERT_FILE`), not built-in roots.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -16,7 +19,7 @@ use ureq::tls::{RootCerts, TlsConfig};
 use uuid::Uuid;
 
 use crate::catalog::Family;
-use crate::platform::{Build, Platform, ProbeCheck, PublicImage, State};
+use crate::platform::{Build, Deletion, Platform, ProbeCheck, PublicImage, Snapshot, State};
 use crate::probe;
 
 const OPERATOR_AUDIENCE: &str = "origincloud:operator-api";
@@ -24,6 +27,16 @@ const ARCHITECTURE: &str = "X86_64";
 /// How long one import, snapshot or protection may take.
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const ATTEMPTS: u32 = 3;
+/// What a snapshot is tagged with, so a later run knows what it is.
+const FAMILY_TAG: &str = "image-publisher-family";
+const DIGEST_TAG: &str = "image-publisher-sha256";
+/// `google.rpc.Code.FAILED_PRECONDITION`.
+const FAILED_PRECONDITION: i64 = 9;
+
+/// The platform refused because of the resource's present state.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct Refused(String);
 
 pub struct Config {
     pub operator_url: String,
@@ -66,6 +79,27 @@ struct Image {
     family: Option<String>,
     is_family_current: bool,
     source_sha256: Option<String>,
+    creation_time: DateTime<Utc>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Snapshots {
+    #[serde(default)]
+    snapshots: Vec<StoredSnapshot>,
+    #[serde(default)]
+    next_page_token: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredSnapshot {
+    name: String,
+    #[serde(default)]
+    tags: HashMap<String, String>,
+    size_gib: Option<u64>,
+    #[serde(default)]
+    protection_state: String,
 }
 
 #[derive(Deserialize)]
@@ -128,17 +162,17 @@ impl Cloud {
             .context("the metadata service answered no access_token")
     }
 
-    /// One call, repeated on a transport error or 503. Pass a body only when
-    /// a repeat is safe (a `requestId`), or call once through `send`.
+    /// One call, repeated on a transport error or 503. Use it only when a
+    /// repeat is safe (a `requestId`), or call once through `send`.
     fn call<T: DeserializeOwned>(
         &self,
         service: Service,
+        request: Request,
         path: &str,
-        body: Option<&Value>,
     ) -> Result<T> {
         let mut attempt = 1;
         loop {
-            match self.send(service, path, body) {
+            match self.send(service, request, path) {
                 Err((true, _)) if attempt < ATTEMPTS => {
                     attempt += 1;
                     std::thread::sleep(self.config.poll_interval);
@@ -148,13 +182,12 @@ impl Cloud {
         }
     }
 
-    /// A `GET` without a body, otherwise a `POST`. The error says whether
-    /// trying again may help.
+    /// The error says whether trying again may help.
     fn send<T: DeserializeOwned>(
         &self,
         service: Service,
+        request: Request,
         path: &str,
-        body: Option<&Value>,
     ) -> Result<T, (bool, anyhow::Error)> {
         let base = match service {
             Service::Operator => &self.config.operator_url,
@@ -166,13 +199,18 @@ impl Cloud {
             .context("cannot get a token from the metadata service")
             .map_err(|e| (false, e))?;
         let authorization = format!("Bearer {token}");
-        let response = match body {
-            None => self
+        let response = match request {
+            Request::Get => self
                 .api
                 .get(&url)
                 .header("Authorization", &authorization)
                 .call(),
-            Some(body) => self
+            Request::Delete => self
+                .api
+                .delete(&url)
+                .header("Authorization", &authorization)
+                .call(),
+            Request::Post(body) => self
                 .api
                 .post(&url)
                 .header("Authorization", &authorization)
@@ -188,9 +226,19 @@ impl Cloud {
             .read_to_string()
             .map_err(|e| (true, anyhow!("{path}: {e}")))?;
         if !(200..300).contains(&status) {
-            return Err((status == 503, anyhow!("{path}: HTTP {status}: {text}")));
+            let message = format!("{path}: HTTP {status}: {text}");
+            let refused = serde_json::from_str::<Value>(&text)
+                .is_ok_and(|v| v["error"]["status"] == "FAILED_PRECONDITION");
+            let error = if refused {
+                Refused(message).into()
+            } else {
+                anyhow!(message)
+            };
+            return Err((status == 503, error));
         }
-        serde_json::from_str(&text).map_err(|e| (false, anyhow!("{path}: unreadable answer: {e}")))
+        // A 204 has no body.
+        let text = if status == 204 { "null" } else { &text };
+        serde_json::from_str(text).map_err(|e| (false, anyhow!("{path}: unreadable answer: {e}")))
     }
 
     fn zone_path(&self) -> String {
@@ -200,10 +248,10 @@ impl Cloud {
         )
     }
 
-    /// Starts a storage operation and waits for its resource. `request` is the
-    /// path and body, already carrying a request id.
-    fn operation(&self, (path, body): (String, Value)) -> Result<Value> {
-        let mut operation: Operation = self.call(Service::Storage, &path, Some(&body))?;
+    /// Starts a storage operation and waits for its resource. `path` or the
+    /// request's body already carries a request id.
+    fn operation(&self, request: Request, path: &str) -> Result<Value> {
+        let mut operation: Operation = self.call(Service::Storage, request, path)?;
         let started = Instant::now();
         while !operation.done {
             ensure!(
@@ -213,15 +261,39 @@ impl Cloud {
             );
             std::thread::sleep(self.config.poll_interval);
             let poll = format!("/v1beta1/{}", operation.name);
-            operation = self.call(Service::Storage, &poll, None)?;
+            operation = self.call(Service::Storage, Request::Get, &poll)?;
         }
         if let Some(error) = operation.error {
-            bail!("{} failed: {error}", operation.name);
+            let message = format!("{} failed: {error}", operation.name);
+            if error["code"] == FAILED_PRECONDITION {
+                return Err(Refused(message).into());
+            }
+            bail!(message);
         }
         operation
             .response
             .with_context(|| format!("{} answered no resource", operation.name))
     }
+}
+
+#[derive(Clone, Copy)]
+enum Request<'a> {
+    Get,
+    Post(&'a Value),
+    Delete,
+}
+
+/// A query parameter's value, percent-encoded.
+fn encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 fn request_id() -> String {
@@ -238,7 +310,7 @@ fn text<'a>(resource: &'a Value, field: &str) -> Result<&'a str> {
 
 impl Platform for Cloud {
     fn images(&self, family: &Family) -> Result<Vec<PublicImage>> {
-        let all: Images = self.call(Service::Operator, "/v1/public-images", None)?;
+        let all: Images = self.call(Service::Operator, Request::Get, "/v1/public-images")?;
         Ok(all
             .images
             .into_iter()
@@ -255,6 +327,8 @@ impl Platform for Cloud {
                     name: i.id,
                     source_sha256: i.source_sha256?,
                     state,
+                    obsolete: i.status == "OBSOLETE",
+                    created: i.creation_time,
                 })
             })
             .collect())
@@ -262,15 +336,15 @@ impl Platform for Cloud {
 
     fn publish(&self, family: &Family, build: &Build) -> Result<String> {
         let zone = self.zone_path();
-        let volume = self.operation((
-            format!("{zone}/volumes:import"),
-            json!({
+        let volume = self.operation(
+            Request::Post(&json!({
                 "volume": {"sizeGib": family.boot_volume_gib},
                 "sourceUrl": build.url,
                 "sourceSha256": build.sha256,
                 "requestId": request_id(),
-            }),
-        ))?;
+            })),
+            &format!("{zone}/volumes:import"),
+        )?;
         // What is recorded on the image is what storage downloaded.
         let digest = text(&volume, "sourceSha256")?;
         ensure!(
@@ -282,15 +356,18 @@ impl Platform for Cloud {
         // Here the body is the snapshot itself, so the request id is a query
         // parameter.
         let source = format!("//pvs.origincloudapis.eu/{}", text(&volume, "name")?);
-        let snapshot = self.operation((
-            format!("{zone}/snapshots?requestId={}", request_id()),
-            json!({"sourceVolume": source}),
-        ))?;
+        let snapshot = self.operation(
+            Request::Post(&json!({
+                "sourceVolume": source,
+                "tags": {FAMILY_TAG: family.slug, DIGEST_TAG: digest},
+            })),
+            &format!("{zone}/snapshots?requestId={}", request_id()),
+        )?;
         let name = text(&snapshot, "name")?;
-        self.operation((
-            format!("/v1beta1/{name}:protect"),
-            json!({"requestId": request_id()}),
-        ))?;
+        self.operation(
+            Request::Post(&json!({"requestId": request_id()})),
+            &format!("/v1beta1/{name}:protect"),
+        )?;
         let snapshot_id = name.rsplit('/').next().unwrap_or(name);
 
         let description = match &build.date {
@@ -313,7 +390,7 @@ impl Platform for Cloud {
         });
         // Not repeated: it has no request id, so a repeat could register twice.
         let image: Image = self
-            .send(Service::Operator, "/v1/public-images", Some(&body))
+            .send(Service::Operator, Request::Post(&body), "/v1/public-images")
             .map_err(|(_, e)| e)?;
         Ok(image.id)
     }
@@ -330,10 +407,69 @@ impl Platform for Cloud {
         // Promoting the current image again changes nothing, so a repeat is safe.
         let promoted: Image = self.call(
             Service::Operator,
+            Request::Post(&json!({})),
             &format!("/v1/public-images/{image}/promote-family"),
-            Some(&json!({})),
         )?;
         ensure!(promoted.is_family_current, "{image} did not become current");
         Ok(())
+    }
+
+    fn delete_image(&self, image: &str) -> Result<()> {
+        // Deleting an image that is gone succeeds, so a repeat is safe.
+        self.call(
+            Service::Operator,
+            Request::Delete,
+            &format!("/v1/public-images/{image}"),
+        )
+    }
+
+    fn snapshots(&self, family: &Family) -> Result<Vec<Snapshot>> {
+        let list = format!("{}/snapshots", self.zone_path());
+        let mut found = Vec::new();
+        let mut token = String::new();
+        loop {
+            let path = if token.is_empty() {
+                list.clone()
+            } else {
+                format!("{list}?pageToken={}", encode(&token))
+            };
+            let page: Snapshots = self.call(Service::Storage, Request::Get, &path)?;
+            found.extend(page.snapshots.into_iter().filter_map(|s| {
+                if s.tags.get(FAMILY_TAG) != Some(&family.slug) {
+                    return None;
+                }
+                Some(Snapshot {
+                    source_sha256: s.tags.get(DIGEST_TAG)?.clone(),
+                    family: family.slug.clone(),
+                    size_gib: s.size_gib.unwrap_or(family.boot_volume_gib.into()),
+                    protected: s.protection_state != "UNPROTECTED",
+                    name: s.name,
+                })
+            }));
+            token = page.next_page_token;
+            if token.is_empty() {
+                return Ok(found);
+            }
+        }
+    }
+
+    fn delete_snapshot(&self, snapshot: &Snapshot) -> Result<Deletion> {
+        let name = &snapshot.name;
+        // A run that stopped between the two steps left it unprotected.
+        if snapshot.protected {
+            let unprotected = self.operation(
+                Request::Post(&json!({"requestId": request_id()})),
+                &format!("/v1beta1/{name}:unprotect"),
+            );
+            match unprotected {
+                Err(e) if e.is::<Refused>() => return Ok(Deletion::HasClones),
+                result => result?,
+            };
+        }
+        self.operation(
+            Request::Delete,
+            &format!("/v1beta1/{name}?requestId={}", request_id()),
+        )?;
+        Ok(Deletion::Deleted)
     }
 }
