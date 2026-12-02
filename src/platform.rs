@@ -2,6 +2,7 @@
 //! the platform's APIs implements it; tests use a fake.
 
 use anyhow::Result;
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::catalog::Family;
@@ -23,6 +24,28 @@ pub struct PublicImage {
     /// SHA-256 of the file the image was published from, lower-case hex.
     pub source_sha256: String,
     pub state: State,
+    /// Past its retention: new launches from it are refused.
+    pub obsolete: bool,
+    /// When it was published.
+    pub created: DateTime<Utc>,
+}
+
+/// A snapshot a run took, as it says by its tags.
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub name: String,
+    pub family: String,
+    /// SHA-256 of the file its build was imported from.
+    pub source_sha256: String,
+    pub size_gib: u64,
+    pub protected: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deletion {
+    Deleted,
+    /// The platform refused: volumes cloned from the snapshot still exist.
+    HasClones,
 }
 
 /// A verified vendor build.
@@ -51,4 +74,10 @@ pub trait Platform {
     fn probe(&self, family: &Family, image: &str) -> Result<Vec<ProbeCheck>>;
     /// Makes the image current, deprecating the one it replaces.
     fn promote(&self, family: &Family, image: &str) -> Result<()>;
+    /// Deletes a public image, not the snapshot behind it.
+    fn delete_image(&self, image: &str) -> Result<()>;
+    /// The family's snapshots that runs took.
+    fn snapshots(&self, family: &Family) -> Result<Vec<Snapshot>>;
+    /// Unprotects and deletes the snapshot, unless it has clones.
+    fn delete_snapshot(&self, snapshot: &Snapshot) -> Result<Deletion>;
 }

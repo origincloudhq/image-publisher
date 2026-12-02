@@ -75,7 +75,7 @@ The manifests do not mark security updates, so the reason is **inferred from tha
 
 Downloads each image and hashes it, to prove the reported URL serves the reported digest (a mismatch fails the family). It transfers gigabytes, so it is opt-in.
 
-## `run`: publish, probe, promote
+## `run`: publish, probe, promote, clean up
 
 Once a day, for each family with a verified build:
 
@@ -86,7 +86,19 @@ Once a day, for each family with a verified build:
 
 No state is kept locally. An image that was published but never promoted is probed again on the next run instead of being published twice, so a failing probe keeps alerting. It also means a build that failed once and passes later is promoted.
 
-A failed import leaves its volume behind, and a failed registration its volume and snapshot; `run` does not delete them.
+A failed import leaves its volume behind, and a failed registration its volume and snapshot; `run` does not delete volumes. The snapshot is deleted by the cleanup below.
+
+### Obsolete builds
+
+After publishing, each run does this per family:
+
+1. Deletes the public image of every obsolete build, except the family's two newest builds, which are always kept.
+2. Unprotects and deletes the snapshots of builds that have no public image any more.
+3. When the platform refuses because volumes are still cloned from a snapshot, keeps it and tries again on a later run. This is not an error, and clones are never flattened.
+
+Snapshots are found by the tags `run` gives them (`image-publisher-family`, `image-publisher-sha256`). Untagged snapshots are never touched, and an obsolete image with no tagged snapshot is kept and reported.
+
+With a metrics URL set, each run pushes two gauges per family to that Prometheus Pushgateway (job `image_publisher`, grouping label `family`): `image_publisher_clone_kept_snapshots` and `image_publisher_clone_kept_snapshot_bytes` (provisioned size). They are for capacity planning; a failed push is only logged.
 
 | Setting (environment) | |
 |---|---|
@@ -94,9 +106,10 @@ A failed import leaves its volume behind, and a failed registration its volume a
 | `IMAGE_PUBLISHER_PROJECT`, `_ZONE`, `_ORGANIZATION` | the staging project and zone for imports, and the project's organisation id |
 | `IMAGE_PUBLISHER_PROBE_COMMAND` | the probe executable |
 | `IMAGE_PUBLISHER_HEARTBEAT_URL` | the heartbeat for alerts |
+| `IMAGE_PUBLISHER_METRICS_URL` | optional Prometheus Pushgateway |
 | `IMAGE_PUBLISHER_STORAGE_URL`, `_METADATA_URL` | optional overrides |
 
-Tokens come from the instance's metadata service, so the instance must run as a service account that may import into the staging project and manage public images. No secret is stored. TLS trusts the system store (`SSL_CERT_FILE`).
+Tokens come from the instance's metadata service, so the instance must run as a service account that may import into the staging project, list, unprotect and delete its snapshots, and manage public images. No secret is stored. TLS trusts the system store (`SSL_CERT_FILE`).
 
 ### The probe command
 
@@ -114,7 +127,7 @@ The image passes only if `result` is `passed` and the exit status is 0. It must 
 
 ### Alerts
 
-After each finished run the heartbeat URL receives a `POST`. When anything needs attention it goes to `<url>/fail` with one line per problem: a failed signature or other check, a failed probe (naming the build and check), a failed platform call, and a build unpublished 7 days after its build date (2 days for a security build, Ubuntu only). Configure the heartbeat to expect a ping daily and alert after 2 days without one.
+After each finished run the heartbeat URL receives a `POST`. When anything needs attention it goes to `<url>/fail` with one line per problem: a failed signature or other check, a failed probe (naming the build and check), a failed platform call (cleanup included), and a build unpublished 7 days after its build date (2 days for a security build, Ubuntu only). Configure the heartbeat to expect a ping daily and alert after 2 days without one.
 
 ### Deployment
 

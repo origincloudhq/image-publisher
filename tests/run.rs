@@ -5,11 +5,14 @@ mod common;
 use std::cell::RefCell;
 
 use anyhow::Result;
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use image_publisher::catalog::Family;
 use image_publisher::check::{self, Options};
+use image_publisher::cleanup::Kept;
 use image_publisher::heartbeat::Heartbeat;
-use image_publisher::platform::{Build, Platform, ProbeCheck, PublicImage, State};
+use image_publisher::platform::{
+    Build, Deletion, Platform, ProbeCheck, PublicImage, Snapshot, State,
+};
 use image_publisher::report::Report;
 use image_publisher::run::{self, Outcome, RunReport};
 
@@ -23,6 +26,11 @@ struct Fake {
     images: RefCell<Vec<PublicImage>>,
     probe_fails: bool,
     published: RefCell<usize>,
+    snapshots: RefCell<Vec<Snapshot>>,
+    /// Snapshots with clones.
+    cloned: RefCell<Vec<String>>,
+    /// Images whose deletion fails.
+    stuck: Vec<String>,
 }
 
 impl Platform for Fake {
@@ -35,6 +43,8 @@ impl Platform for Fake {
             name: "new".into(),
             source_sha256: build.sha256.clone(),
             state: State::Unpromoted,
+            obsolete: false,
+            created: Utc::now(),
         });
         Ok("new".into())
     }
@@ -55,6 +65,127 @@ impl Platform for Fake {
         }
         Ok(())
     }
+    fn delete_image(&self, name: &str) -> Result<()> {
+        anyhow::ensure!(
+            !self.stuck.iter().any(|s| s == name),
+            "cannot delete {name}"
+        );
+        self.images.borrow_mut().retain(|i| i.name != name);
+        Ok(())
+    }
+    fn snapshots(&self, _: &Family) -> Result<Vec<Snapshot>> {
+        Ok(self.snapshots.borrow().clone())
+    }
+    fn delete_snapshot(&self, snapshot: &Snapshot) -> Result<Deletion> {
+        if self.cloned.borrow().contains(&snapshot.name) {
+            return Ok(Deletion::HasClones);
+        }
+        self.snapshots
+            .borrow_mut()
+            .retain(|s| s.name != snapshot.name);
+        Ok(Deletion::Deleted)
+    }
+}
+
+/// A build `day` days after the epoch, with its snapshot.
+fn add(fake: &Fake, name: &str, day: i64, state: State, obsolete: bool) {
+    let source_sha256 = format!("{day:064}");
+    fake.images.borrow_mut().push(PublicImage {
+        name: name.into(),
+        source_sha256: source_sha256.clone(),
+        state,
+        obsolete,
+        created: DateTime::from_timestamp(day * 86_400, 0).unwrap(),
+    });
+    fake.snapshots.borrow_mut().push(Snapshot {
+        name: format!("snap-{name}"),
+        family: FAMILY.into(),
+        source_sha256,
+        size_gib: 10,
+        protected: true,
+    });
+}
+
+/// Three obsolete builds, of which `b` is the second newest build of all.
+fn aged() -> Fake {
+    let fake = Fake::default();
+    add(&fake, "b", 3, State::Retired, true);
+    add(&fake, "x", 1, State::Retired, true);
+    add(&fake, "y", 2, State::Retired, true);
+    add(&fake, "c", 4, State::Current, false);
+    fake
+}
+
+fn names(fake: &Fake) -> Vec<String> {
+    fake.images
+        .borrow()
+        .iter()
+        .map(|i| i.name.clone())
+        .collect()
+}
+
+fn cleaned(fake: &Fake) -> image_publisher::cleanup::Cleanup {
+    let catalog = common::catalog();
+    image_publisher::cleanup::run(fake, catalog.family(FAMILY).unwrap())
+}
+
+#[test]
+fn obsolete_builds_are_deleted_but_never_the_two_newest() {
+    let fake = aged();
+    let done = cleaned(&fake);
+    assert_eq!(names(&fake), ["b", "c"]);
+    assert_eq!(done.deleted_snapshots, ["snap-x", "snap-y"]);
+    assert_eq!(done.kept, Some(Kept::default()));
+    assert!(done.errors.is_empty());
+}
+
+#[test]
+fn a_cloned_snapshot_is_counted_and_deleted_once_free() {
+    let fake = aged();
+    fake.cloned.borrow_mut().push("snap-x".into());
+    let first = cleaned(&fake);
+    assert_eq!(names(&fake), ["b", "c"]);
+    assert_eq!(first.deleted_snapshots, ["snap-y"]);
+    assert_eq!(
+        first.kept,
+        Some(Kept {
+            snapshots: 1,
+            gib: 10
+        })
+    );
+    assert!(first.errors.is_empty());
+
+    fake.cloned.borrow_mut().clear();
+    let second = cleaned(&fake);
+    assert_eq!(second.deleted_snapshots, ["snap-x"]);
+    assert_eq!(second.kept, Some(Kept::default()));
+}
+
+#[test]
+fn a_failed_deletion_alerts_and_spares_the_rest() {
+    let fake = Fake {
+        stuck: vec!["x".into()],
+        ..aged()
+    };
+    let report = run_on(&fake, &Fixtures::new().replace(SIGNATURE, "forged"), SOON);
+    assert_eq!(names(&fake), ["b", "x", "c"]);
+    let cleanup = report.families[0].cleanup.as_ref().unwrap();
+    assert_eq!(cleanup.deleted_snapshots, ["snap-y"]);
+    assert!(
+        report
+            .problems()
+            .iter()
+            .any(|p| p.contains("cleanup: cannot delete x"))
+    );
+}
+
+#[test]
+fn an_image_without_a_tagged_snapshot_is_kept() {
+    let fake = aged();
+    fake.snapshots.borrow_mut().retain(|s| s.name != "snap-x");
+    let done = cleaned(&fake);
+    assert_eq!(names(&fake), ["b", "x", "c"]);
+    assert!(done.errors[0].contains("no tagged snapshot"));
 }
 
 fn with_current() -> Fake {
@@ -63,6 +194,8 @@ fn with_current() -> Fake {
         name: "old".into(),
         source_sha256: "0".repeat(64),
         state: State::Current,
+        obsolete: false,
+        created: DateTime::UNIX_EPOCH,
     });
     fake
 }

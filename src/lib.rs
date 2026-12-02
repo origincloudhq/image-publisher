@@ -4,10 +4,12 @@
 pub mod catalog;
 pub mod check;
 pub mod checksum;
+pub mod cleanup;
 pub mod cloud;
 pub mod fetch;
 pub mod heartbeat;
 pub mod index;
+pub mod metrics;
 pub mod platform;
 pub mod probe;
 pub mod published;
