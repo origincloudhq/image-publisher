@@ -36,6 +36,24 @@ jobs:
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,format=long
+      # Checked before anything is published.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: image-publisher:check
+          cache-from: type=gha
+      - name: Check the image
+        run: |
+          run() { docker run --rm --entrypoint "$1" image-publisher:check "${@:2}"; }
+          run ssh -V
+          # ssh-keygen has no help option (-h means "host certificate"): an unknown
+          # one exits non-zero and prints usage, which shows that it ran.
+          usage=$(run ssh-keygen -? 2>&1) || true
+          echo "$usage"
+          grep -q '^usage: ssh-keygen' <<<"$usage"
+          run /app/image-publisher --version
+          test "$(run id -u)" != 0
       # Pull requests build the image; only main publishes it.
       - uses: docker/login-action@v3
         if: github.event_name == 'push'
