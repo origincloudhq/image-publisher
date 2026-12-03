@@ -123,7 +123,7 @@ Tokens come from the instance's metadata service, so the instance must run as a 
 }
 ```
 
-The image passes only if `result` is `passed` and the exit status is 0. It must run inside the publisher's container, which has no shell.
+The image passes only if `result` is `passed` and the exit status is 0. It must run inside the publisher's container, which carries `ssh` and `ssh-keygen` for it. Do not assume a shell.
 
 ### Alerts
 
