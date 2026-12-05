@@ -86,7 +86,7 @@ Once a day, for each family with a verified build:
 
 No state is kept locally. An image that was published but never promoted is probed again on the next run instead of being published twice, so a failing probe keeps alerting. It also means a build that failed once and passes later is promoted.
 
-A failed import leaves its volume behind, and a failed registration its volume and snapshot; `run` does not delete volumes. The snapshot is deleted by the cleanup below.
+A failed registration leaves its volume and snapshot behind, and a failed import or snapshot its volume. The cleanup below deletes them.
 
 ### Obsolete builds
 
@@ -95,8 +95,11 @@ After publishing, each run does this per family:
 1. Deletes the public image of every obsolete build, except the family's two newest builds, which are always kept.
 2. Unprotects and deletes the snapshots of builds that have no public image any more.
 3. When the platform refuses because volumes are still cloned from a snapshot, keeps it and tries again on a later run. This is not an error, and clones are never flattened.
+4. Deletes the staging volumes that no snapshot was taken of any more, and lists them in the report as `cleanup.deleted_volumes`.
 
-Snapshots are found by the tags `run` gives them (`image-publisher-family`, `image-publisher-sha256`). Untagged snapshots are never touched, and an obsolete image with no tagged snapshot is kept and reported.
+The platform refuses to delete a volume while a snapshot of it exists, so a published build's staging volume stays as long as its snapshot, and goes in the run that deletes the snapshot. A volume left by a run that failed before its snapshot existed goes in that same run. A failed deletion is reported and tried again on the next run.
+
+Snapshots are found by the tags `run` gives them (`image-publisher-family`, `image-publisher-sha256`). Staging volumes carry the same tags. Untagged snapshots are never touched, an untagged volume is deleted only right after the tagged snapshot taken of it, and an obsolete image with no tagged snapshot is kept and reported.
 
 With a metrics URL set, each run pushes two gauges per family to that Prometheus Pushgateway (job `image_publisher`, grouping label `family`): `image_publisher_clone_kept_snapshots` and `image_publisher_clone_kept_snapshot_bytes` (provisioned size). They are for capacity planning; a failed push is only logged.
 
@@ -109,7 +112,7 @@ With a metrics URL set, each run pushes two gauges per family to that Prometheus
 | `IMAGE_PUBLISHER_METRICS_URL` | optional Prometheus Pushgateway |
 | `IMAGE_PUBLISHER_STORAGE_URL`, `_METADATA_URL` | optional overrides |
 
-Tokens come from the instance's metadata service, so the instance must run as a service account that may import into the staging project, list, unprotect and delete its snapshots, and manage public images. No secret is stored. TLS trusts the system store (`SSL_CERT_FILE`).
+Tokens come from the instance's metadata service, so the instance must run as a service account that may import into the staging project, list, unprotect and delete its snapshots, list and delete its volumes, and manage public images. No secret is stored. TLS trusts the system store (`SSL_CERT_FILE`).
 
 ### The probe command
 

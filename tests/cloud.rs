@@ -135,6 +135,10 @@ fn publishes_lists_and_promotes_with_the_right_tokens() {
     assert_eq!(import["sourceSha256"], DIGEST);
     assert_eq!(import["volume"]["sizeGib"], 10);
     assert_eq!(
+        import["volume"]["tags"]["image-publisher-family"],
+        "almalinux-9"
+    );
+    assert_eq!(
         body("POST /v1beta1/projects/p/zones/z/snapshots?requestId=")["sourceVolume"],
         "//pvs.origincloudapis.eu/projects/p/zones/z/volumes/vol-1"
     );
@@ -154,6 +158,7 @@ fn cleanup_answer(line: &str) -> String {
     let snapshot = |id: &str| {
         format!(
             r#"{{"name":"projects/p/zones/z/snapshots/{id}","sizeGib":10,"protectionState":"PROTECTED",
+            "sourceVolume":"//pvs.origincloudapis.eu/projects/p/zones/z/volumes/{id}",
             "tags":{{"image-publisher-family":"almalinux-9","image-publisher-sha256":"{DIGEST}"}}}}"#
         )
     };
@@ -178,6 +183,15 @@ fn cleanup_answer(line: &str) -> String {
         }
         l if l.contains("/free:unprotect") => r#"{"name":"op","done":true,"response":{}}"#.into(),
         l if l.starts_with("DELETE /v1beta1/projects/p/zones/z/snapshots/free?requestId=") => {
+            r#"{"name":"op","done":true,"response":{}}"#.into()
+        }
+        "GET /v1beta1/projects/p/zones/z/volumes" => {
+            r#"{"volumes":[{"name":"someone-elses"}],"nextPageToken":"n"}"#.into()
+        }
+        "GET /v1beta1/projects/p/zones/z/volumes?pageToken=n" => {
+            r#"{"volumes":[{"name":"projects/p/zones/z/volumes/vol-1","tags":{"image-publisher-family":"almalinux-9"}}]}"#.into()
+        }
+        l if l.starts_with("DELETE /v1beta1/projects/p/zones/z/volumes/vol-1?requestId=") => {
             r#"{"name":"op","done":true,"response":{}}"#.into()
         }
         "DELETE /v1/public-images/img-1" => "HTTP 204 No Content\n".into(),
@@ -212,4 +226,13 @@ fn deletes_images_and_snapshots_and_recognises_clones() {
         deletions,
         [Deletion::Deleted, Deletion::HasClones, Deletion::HasClones]
     );
+    assert_eq!(
+        snapshots[0].source_volume.as_deref(),
+        Some("projects/p/zones/z/volumes/free")
+    );
+    let volumes = cloud
+        .volumes(catalog.family("almalinux-9").unwrap())
+        .unwrap();
+    assert_eq!(volumes, ["projects/p/zones/z/volumes/vol-1"]);
+    cloud.delete_volume(&volumes[0]).unwrap();
 }
