@@ -39,6 +39,9 @@ pub struct Snapshot {
     pub source_sha256: String,
     pub size_gib: u64,
     pub protected: bool,
+    /// The volume it was taken of. That volume cannot be deleted while the
+    /// snapshot exists.
+    pub source_volume: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,4 +83,8 @@ pub trait Platform {
     fn snapshots(&self, family: &Family) -> Result<Vec<Snapshot>>;
     /// Unprotects and deletes the snapshot, unless it has clones.
     fn delete_snapshot(&self, snapshot: &Snapshot) -> Result<Deletion>;
+    /// The names of the family's volumes that runs imported.
+    fn volumes(&self, family: &Family) -> Result<Vec<String>>;
+    /// Deletes a volume and waits until it is gone.
+    fn delete_volume(&self, volume: &str) -> Result<()>;
 }
