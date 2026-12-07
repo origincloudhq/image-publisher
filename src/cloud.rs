@@ -1,5 +1,5 @@
 //! The client of Origin Cloud's APIs: the storage API imports and snapshots a
-//! build and deletes snapshots, the operator API registers, lists, promotes and
+//! build and deletes snapshots and volumes, the operator API registers, lists, promotes and
 //! deletes public images.
 //!
 //! Both tokens come from the instance's metadata service, asked for before
@@ -23,11 +23,13 @@ use crate::platform::{Build, Deletion, Platform, ProbeCheck, PublicImage, Snapsh
 use crate::probe;
 
 const OPERATOR_AUDIENCE: &str = "origincloud:operator-api";
+/// What turns a storage resource's name into its full name.
+const STORAGE_NAME: &str = "//pvs.origincloudapis.eu/";
 const ARCHITECTURE: &str = "X86_64";
 /// How long one import, snapshot or protection may take.
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 const ATTEMPTS: u32 = 3;
-/// What a snapshot is tagged with, so a later run knows what it is.
+/// What a volume and a snapshot are tagged with, so a later run knows what it is.
 const FAMILY_TAG: &str = "image-publisher-family";
 const DIGEST_TAG: &str = "image-publisher-sha256";
 /// `google.rpc.Code.FAILED_PRECONDITION`.
@@ -100,6 +102,23 @@ struct StoredSnapshot {
     size_gib: Option<u64>,
     #[serde(default)]
     protection_state: String,
+    source_volume: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Volumes {
+    #[serde(default)]
+    volumes: Vec<StoredVolume>,
+    #[serde(default)]
+    next_page_token: String,
+}
+
+#[derive(Deserialize)]
+struct StoredVolume {
+    name: String,
+    #[serde(default)]
+    tags: HashMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -248,6 +267,24 @@ impl Cloud {
         )
     }
 
+    /// Reads every page of the staging zone's `collection`; `take` returns
+    /// the page's next token.
+    fn pages<T: DeserializeOwned>(
+        &self,
+        collection: &str,
+        mut take: impl FnMut(T) -> String,
+    ) -> Result<()> {
+        let list = format!("{}/{collection}", self.zone_path());
+        let mut path = list.clone();
+        loop {
+            let token = take(self.call(Service::Storage, Request::Get, &path)?);
+            if token.is_empty() {
+                return Ok(());
+            }
+            path = format!("{list}?pageToken={}", encode(&token));
+        }
+    }
+
     /// Starts a storage operation and waits for its resource. `path` or the
     /// request's body already carries a request id.
     fn operation(&self, request: Request, path: &str) -> Result<Value> {
@@ -338,7 +375,10 @@ impl Platform for Cloud {
         let zone = self.zone_path();
         let volume = self.operation(
             Request::Post(&json!({
-                "volume": {"sizeGib": family.boot_volume_gib},
+                "volume": {
+                    "sizeGib": family.boot_volume_gib,
+                    "tags": {FAMILY_TAG: family.slug, DIGEST_TAG: build.sha256},
+                },
                 "sourceUrl": build.url,
                 "sourceSha256": build.sha256,
                 "requestId": request_id(),
@@ -355,7 +395,7 @@ impl Platform for Cloud {
 
         // Here the body is the snapshot itself, so the request id is a query
         // parameter.
-        let source = format!("//pvs.origincloudapis.eu/{}", text(&volume, "name")?);
+        let source = format!("{STORAGE_NAME}{}", text(&volume, "name")?);
         let snapshot = self.operation(
             Request::Post(&json!({
                 "sourceVolume": source,
@@ -424,16 +464,8 @@ impl Platform for Cloud {
     }
 
     fn snapshots(&self, family: &Family) -> Result<Vec<Snapshot>> {
-        let list = format!("{}/snapshots", self.zone_path());
         let mut found = Vec::new();
-        let mut token = String::new();
-        loop {
-            let path = if token.is_empty() {
-                list.clone()
-            } else {
-                format!("{list}?pageToken={}", encode(&token))
-            };
-            let page: Snapshots = self.call(Service::Storage, Request::Get, &path)?;
+        self.pages("snapshots", |page: Snapshots| {
             found.extend(page.snapshots.into_iter().filter_map(|s| {
                 if s.tags.get(FAMILY_TAG) != Some(&family.slug) {
                     return None;
@@ -443,14 +475,39 @@ impl Platform for Cloud {
                     family: family.slug.clone(),
                     size_gib: s.size_gib.unwrap_or(family.boot_volume_gib.into()),
                     protected: s.protection_state != "UNPROTECTED",
+                    source_volume: s.source_volume.map(|v| {
+                        v.strip_prefix(STORAGE_NAME)
+                            .map(str::to_string)
+                            .unwrap_or(v)
+                    }),
                     name: s.name,
                 })
             }));
-            token = page.next_page_token;
-            if token.is_empty() {
-                return Ok(found);
-            }
-        }
+            page.next_page_token
+        })?;
+        Ok(found)
+    }
+
+    fn volumes(&self, family: &Family) -> Result<Vec<String>> {
+        let mut found = Vec::new();
+        self.pages("volumes", |page: Volumes| {
+            found.extend(
+                page.volumes
+                    .into_iter()
+                    .filter(|v| v.tags.get(FAMILY_TAG) == Some(&family.slug))
+                    .map(|v| v.name),
+            );
+            page.next_page_token
+        })?;
+        Ok(found)
+    }
+
+    fn delete_volume(&self, volume: &str) -> Result<()> {
+        self.operation(
+            Request::Delete,
+            &format!("/v1beta1/{volume}?requestId={}", request_id()),
+        )?;
+        Ok(())
     }
 
     fn delete_snapshot(&self, snapshot: &Snapshot) -> Result<Deletion> {

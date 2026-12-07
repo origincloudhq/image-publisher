@@ -29,8 +29,12 @@ struct Fake {
     snapshots: RefCell<Vec<Snapshot>>,
     /// Snapshots with clones.
     cloned: RefCell<Vec<String>>,
-    /// Images whose deletion fails.
+    /// Images and volumes whose deletion fails.
     stuck: Vec<String>,
+    /// Tagged staging volumes.
+    volumes: RefCell<Vec<String>>,
+    /// Publishing fails after the import, before a snapshot exists.
+    snapshot_fails: bool,
 }
 
 impl Platform for Fake {
@@ -38,6 +42,16 @@ impl Platform for Fake {
         Ok(self.images.borrow().clone())
     }
     fn publish(&self, _: &Family, build: &Build) -> Result<String> {
+        self.volumes.borrow_mut().push("vol-new".into());
+        anyhow::ensure!(!self.snapshot_fails, "the snapshot failed");
+        self.snapshots.borrow_mut().push(Snapshot {
+            name: "snap-new".into(),
+            family: FAMILY.into(),
+            source_sha256: build.sha256.clone(),
+            size_gib: 10,
+            protected: true,
+            source_volume: Some("vol-new".into()),
+        });
         *self.published.borrow_mut() += 1;
         self.images.borrow_mut().push(PublicImage {
             name: "new".into(),
@@ -85,6 +99,26 @@ impl Platform for Fake {
             .retain(|s| s.name != snapshot.name);
         Ok(Deletion::Deleted)
     }
+    fn volumes(&self, _: &Family) -> Result<Vec<String>> {
+        Ok(self.volumes.borrow().clone())
+    }
+    fn delete_volume(&self, name: &str) -> Result<()> {
+        anyhow::ensure!(
+            !self.stuck.iter().any(|s| s == name),
+            "cannot delete {name}"
+        );
+        // As the platform does.
+        anyhow::ensure!(
+            !self
+                .snapshots
+                .borrow()
+                .iter()
+                .any(|s| s.source_volume.as_deref() == Some(name)),
+            "{name} still has a snapshot"
+        );
+        self.volumes.borrow_mut().retain(|v| v != name);
+        Ok(())
+    }
 }
 
 /// A build `day` days after the epoch, with its snapshot.
@@ -103,6 +137,7 @@ fn add(fake: &Fake, name: &str, day: i64, state: State, obsolete: bool) {
         source_sha256,
         size_gib: 10,
         protected: true,
+        source_volume: Some(format!("vol-{name}")),
     });
 }
 
@@ -186,6 +221,57 @@ fn an_image_without_a_tagged_snapshot_is_kept() {
     let done = cleaned(&fake);
     assert_eq!(names(&fake), ["b", "x", "c"]);
     assert!(done.errors[0].contains("no tagged snapshot"));
+}
+
+#[test]
+fn a_volume_is_deleted_after_its_snapshot_even_if_untagged() {
+    let fake = aged();
+    fake.cloned.borrow_mut().push("snap-x".into());
+    // `y`'s volume is not listed, as one imported before volumes were tagged.
+    fake.volumes
+        .borrow_mut()
+        .extend(["vol-x".into(), "vol-c".into()]);
+    let done = cleaned(&fake);
+    assert_eq!(done.deleted_volumes, ["vol-y"]);
+    assert!(done.errors.is_empty(), "{:?}", done.errors);
+
+    fake.cloned.borrow_mut().clear();
+    assert_eq!(cleaned(&fake).deleted_volumes, ["vol-x"]);
+    assert_eq!(*fake.volumes.borrow(), ["vol-c"]);
+}
+
+#[test]
+fn a_published_build_keeps_its_volume_while_its_snapshot_exists() {
+    let fake = with_current();
+    let report = run_on(&fake, &Fixtures::new(), SOON);
+    assert!(report.problems().is_empty());
+    assert_eq!(*fake.volumes.borrow(), ["vol-new"]);
+}
+
+#[test]
+fn a_run_that_fails_after_the_import_deletes_the_volume() {
+    let fake = Fake {
+        snapshot_fails: true,
+        ..with_current()
+    };
+    let report = run_on(&fake, &Fixtures::new(), SOON);
+    assert!(matches!(report.families[0].outcome, Outcome::Error { .. }));
+    let cleanup = report.families[0].cleanup.as_ref().unwrap();
+    assert_eq!(cleanup.deleted_volumes, ["vol-new"]);
+    assert!(fake.volumes.borrow().is_empty());
+}
+
+#[test]
+fn a_failed_volume_deletion_is_reported() {
+    let fake = Fake {
+        snapshot_fails: true,
+        stuck: vec!["vol-new".into()],
+        ..with_current()
+    };
+    let report = run_on(&fake, &Fixtures::new(), SOON);
+    let cleanup = report.families[0].cleanup.as_ref().unwrap();
+    assert!(cleanup.deleted_volumes.is_empty());
+    assert_eq!(cleanup.errors, ["cannot delete vol-new"]);
 }
 
 fn with_current() -> Fake {
