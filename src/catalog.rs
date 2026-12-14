@@ -49,7 +49,8 @@ pub enum Source {
 #[serde(deny_unknown_fields)]
 pub struct VendorSource {
     pub layout: Layout,
-    /// The directory index to read builds from, ending in `/`.
+    /// The directory index to read builds from: the directory's URL, ending in
+    /// `/`, or its `index.html` where the server does not answer the directory.
     pub index_url: String,
     /// `release_dirs`: the image's file name in every build directory.
     /// `dated_files`: a regular expression for the dated file names, with a
@@ -65,6 +66,15 @@ pub struct VendorSource {
     /// unverified.
     #[serde(default)]
     pub signature: Option<Signature>,
+}
+
+impl VendorSource {
+    /// The directory the index's links are relative to, ending in `/`.
+    pub fn base_url(&self) -> &str {
+        self.index_url
+            .strip_suffix("index.html")
+            .unwrap_or(&self.index_url)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -183,8 +193,8 @@ impl Source {
                 }
             }
             Source::Vendor(v) => {
-                if !v.index_url.ends_with('/') {
-                    bail!("index_url must end in '/'");
+                if !v.base_url().ends_with('/') {
+                    bail!("index_url must end in '/' or '/index.html'");
                 }
                 if v.layout == Layout::DatedFiles {
                     let re = Regex::new(&v.image).context("image is not a valid pattern")?;
@@ -250,6 +260,36 @@ families:
             parse(&FAMILY.replace("boot_volume_gib: 4", "boot_volume_gib: 4\n    size: 1"))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn an_index_url_is_a_directory_or_its_index_html() {
+        let vendor = |url: &str| {
+            parse(&format!(
+                "
+families:
+  - slug: a-1
+    default_user: u
+    boot_volume_gib: 4
+    source:
+      kind: vendor
+      layout: release_dirs
+      index_url: {url}
+      image: a.img
+      checksum_file: SHA256SUMS
+"
+            ))
+        };
+        for url in ["https://example.com/a/", "https://example.com/a/index.html"] {
+            let c = vendor(url).unwrap();
+            let Source::Vendor(v) = &c.families[0].source else {
+                panic!("not a vendor source")
+            };
+            assert_eq!(v.base_url(), "https://example.com/a/");
+        }
+        for url in ["https://example.com/a", "https://example.com/a-index.html"] {
+            assert!(vendor(url).is_err(), "{url}");
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # image-publisher
 
-Publishes vendors' cloud images, unchanged and signature-checked, as Origin Cloud public image families, and keeps them current.
+Publishes vendors' cloud images and our own, unchanged and signature-checked, as Origin Cloud public image families, and keeps them current.
 
 A *family* is a stable name such as `ubuntu-24-04` that launches the family's current image. This repository notices a new vendor build, checks that it really is the vendor's, publishes it, probes it and promotes it. `check` covers the vendor side; `run` does the whole cycle.
 
@@ -159,14 +159,18 @@ After each finished run the heartbeat URL receives a `POST`. When anything needs
 Two kinds of source:
 
 * **`vendor`**: an index URL, the checksum file, its signature, and the vendor's signing key pinned in the repository (key file and fingerprint). The key file must have exactly the pinned fingerprint, or the family fails.
-* **`build`**: an artifact URL and its SHA-256 digest (`url`, `sha256`). It is for our own build pipeline's images, which will be published the same way. The code supports it; the catalog does not use it yet.
+* **`build`**: an artifact URL and its SHA-256 digest (`url`, `sha256`). It is for artifacts without a signed index. The catalog does not use it.
+
+Our own images, Origin Linux and the Kubernetes node images on it, are published like a vendor's: a `vendor` source reading `https://packages.origincloud.eu/images/<family>/index.html`, with each build's `SHA256SUMS` signed by our release key.
 
 Vendor layouts:
 
 | `layout` | Builds are | Used by |
 |---|---|---|
-| `release_dirs` | `release-<date>[.<rev>]/` directories under `index_url`, each with the image (`image` is its file name), the checksum file and its signature. The daily `current/` build is not a `release-*` directory and is never used. `manifest` names the package manifest for the Ubuntu check above. | Ubuntu |
+| `release_dirs` | `release-<date>[.<rev>]/` directories next to the index, each with the image (`image` is its file name), the checksum file and its signature. The daily `current/` build is not a `release-*` directory and is never used. `manifest` names the package manifest for the Ubuntu check above. | Ubuntu, our own images |
 | `dated_files` | dated files next to a moving `latest` name. `image` is a regular expression with a `date` group (`YYYYMMDD`) and optionally `rev`; the `latest` name has no date and never matches. | AlmaLinux, Rocky Linux |
+
+`index_url` is the index's directory, ending in `/`, or its `index.html` where the server does not answer the directory itself (`packages.origincloud.eu`). Builds are relative to the directory either way.
 
 `{image}` in `checksum_file` or a signature `file` stands for the build's file name (Rocky publishes a checksum and signature per image). Signatures are either `detached` (a separate file) or `inline` (the checksum file is clear-signed). Checksum files may be in the GNU format (`<digest> *<name>`) or the BSD format (`SHA256 (<name>) = <digest>`). A URL containing `latest` or `current` is refused wherever it would be reported.
 
@@ -178,6 +182,10 @@ Vendor layouts:
 | `ubuntu-22-04-minimal` | Ubuntu 22.04 Minimal | `ubuntu` | 4 GiB |
 | `almalinux-9` | AlmaLinux 9 GenericCloud | `almalinux` | 10 GiB |
 | `rocky-9` | Rocky Linux 9 GenericCloud Base | `rocky` | 10 GiB |
+| `origin-linux-13` | [Origin Linux](https://github.com/origincloudhq/origin-linux) 13 | `debian` | 4 GiB |
+| `kubernetes-1-35` | Kubernetes 1.35 node image on Origin Linux | `debian` | 10 GiB |
+| `kubernetes-1-36` | Kubernetes 1.36 node image on Origin Linux | `debian` | 10 GiB |
+| `kubernetes-1-37` | Kubernetes 1.37 node image on Origin Linux | `debian` | 10 GiB |
 
 All are amd64.
 
@@ -190,6 +198,7 @@ The keys in [`keys/`](keys) are the only keys ever trusted; a signature by any o
 | `keys/ubuntu-cloud-image.asc` | UEC Image Automatic Signing Key `<cdimage@ubuntu.com>` | `D2EB 4462 6FDD C30B 513D 5BB7 1A5D 6C4C 7DB8 7C81` | Fetched from `keyserver.ubuntu.com` by the fingerprint that issues the signatures on Ubuntu's current `SHA256SUMS.gpg` files (the `issuer fpr` in the signature packet). Neither Ubuntu's site nor a distribution package was reachable when it was pinned, so it was not cross-checked against a vendor-published copy; compare it with the `ubuntu-cloudimage-keyring` package before relying on it. |
 | `keys/almalinux-9.asc` | AlmaLinux OS 9 `<packager@almalinux.org>` | `BF18 AC28 7617 8908 D6E7 1267 D36C B86C B86B 3716` | AlmaLinux's own key file, <https://repo.almalinux.org/almalinux/RPM-GPG-KEY-AlmaLinux-9>. It is the key that signs the `CHECKSUM` file. |
 | `keys/rocky-9.asc` | Rocky Enterprise Software Foundation, Release key 2022 `<releng@rockylinux.org>` | `21CB 256A E16F C54C 6E65 2949 702D 426D 350D 275D` | Rocky's own key file, <https://dl.rockylinux.org/pub/rocky/RPM-GPG-KEY-Rocky-9>. It signs the per-image `.CHECKSUM` files. |
+| `keys/origincloud-release.asc` | Origin Cloud Release `<release@origincloud.eu>` | `FEE6 FD74 A88C 5DB8 959F 5A1B 0BE6 AF84 2E0B 034A` | Our release key, <https://packages.origincloud.eu/origincloud-release.asc>. It has the fingerprint of the APT keyring built into Origin Linux. It signs our images' `SHA256SUMS` and expires on 2031-10-10. |
 
 The AlmaLinux and Rocky keys were downloaded over HTTPS from the vendors' sites; the signatures they check are on the same hosts as the images, so the pinned copy is what separates "the vendor signed this" from "this host serves it".
 

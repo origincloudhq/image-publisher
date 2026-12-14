@@ -175,11 +175,11 @@ impl Target {
     fn new(v: &VendorSource, link: &str) -> Self {
         match v.layout {
             Layout::ReleaseDirs => Self {
-                base: format!("{}{link}", v.index_url),
+                base: format!("{}{link}", v.base_url()),
                 image: v.image.clone(),
             },
             Layout::DatedFiles => Self {
-                base: v.index_url.clone(),
+                base: v.base_url().to_string(),
                 image: link.to_string(),
             },
         }

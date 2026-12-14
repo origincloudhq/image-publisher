@@ -13,6 +13,9 @@ x-keys:
   rocky: &rocky_key
     file: keys/rocky-9.asc
     fingerprint: 21CB256AE16FC54C6E652949702D426D350D275D
+  origincloud: &origincloud_key
+    file: keys/origincloud-release.asc
+    fingerprint: FEE6FD74A88C5DB8959F5A1B0BE6AF842E0B034A
 
 families:
   - slug: ubuntu-24-04
@@ -84,3 +87,47 @@ families:
       image: '^Rocky-9-GenericCloud-Base-\d+\.\d+-(?P<date>\d{8})\.(?P<rev>\d+)\.x86_64\.qcow2$'
       checksum_file: '{image}.CHECKSUM'
       signature: {kind: detached, file: '{image}.CHECKSUM.asc', key: *rocky_key}
+
+  - slug: origin-linux-13
+    default_user: debian
+    boot_volume_gib: 4
+    source:
+      kind: vendor
+      layout: release_dirs
+      index_url: https://packages.origincloud.eu/images/origin-linux-13/index.html
+      image: origin-linux-13-amd64.qcow2
+      checksum_file: SHA256SUMS
+      signature: {kind: detached, file: SHA256SUMS.asc, key: *origincloud_key}
+
+  - slug: kubernetes-1-35
+    default_user: debian
+    boot_volume_gib: 10
+    source:
+      kind: vendor
+      layout: release_dirs
+      index_url: https://packages.origincloud.eu/images/kubernetes-1-35/index.html
+      image: kubernetes-1-35-amd64.qcow2
+      checksum_file: SHA256SUMS
+      signature: {kind: detached, file: SHA256SUMS.asc, key: *origincloud_key}
+
+  - slug: kubernetes-1-36
+    default_user: debian
+    boot_volume_gib: 10
+    source:
+      kind: vendor
+      layout: release_dirs
+      index_url: https://packages.origincloud.eu/images/kubernetes-1-36/index.html
+      image: kubernetes-1-36-amd64.qcow2
+      checksum_file: SHA256SUMS
+      signature: {kind: detached, file: SHA256SUMS.asc, key: *origincloud_key}
+
+  - slug: kubernetes-1-37
+    default_user: debian
+    boot_volume_gib: 10
+    source:
+      kind: vendor
+      layout: release_dirs
+      index_url: https://packages.origincloud.eu/images/kubernetes-1-37/index.html
+      image: kubernetes-1-37-amd64.qcow2
+      checksum_file: SHA256SUMS
+      signature: {kind: detached, file: SHA256SUMS.asc, key: *origincloud_key}
