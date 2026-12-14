@@ -1,7 +1,7 @@
 mod common;
 
 use common::{Fixtures, catalog, fixture_dir};
-use image_publisher::catalog::Catalog;
+use image_publisher::catalog::{Catalog, Layout, Signature, Source};
 use image_publisher::check::{self, Options};
 use image_publisher::published::Published;
 use image_publisher::report::{FamilyReport, ReleaseReason, Report, Status};
@@ -10,6 +10,19 @@ const ALMA: &str = "https://repo.almalinux.org/almalinux/9/cloud/x86_64/images/"
 const ROCKY: &str = "https://dl.rockylinux.org/pub/rocky/9/images/x86_64/";
 const NOBLE: &str = "https://cloud-images.ubuntu.com/releases/noble/release-20261017/";
 const JAMMY: &str = "https://cloud-images.ubuntu.com/releases/jammy/release-20261109/";
+const ORIGIN: &str = "https://packages.origincloud.eu/images/origin-linux-13/release-20261214/";
+
+/// The families with a recording. The Kubernetes families are published like
+/// `origin-linux-13`, which stands for all of our own images.
+const RECORDED: [&str; 7] = [
+    "ubuntu-24-04",
+    "ubuntu-22-04",
+    "ubuntu-24-04-minimal",
+    "ubuntu-22-04-minimal",
+    "almalinux-9",
+    "rocky-9",
+    "origin-linux-13",
+];
 
 fn run(fixtures: &Fixtures, slugs: &[&str]) -> Report {
     let slugs: Vec<String> = slugs.iter().map(|s| s.to_string()).collect();
@@ -25,8 +38,8 @@ fn reason(r: &FamilyReport) -> &str {
 }
 
 #[test]
-fn all_six_families_verify_against_recorded_vendor_responses() {
-    let report = run(&Fixtures::new(), &[]);
+fn every_recorded_family_verifies() {
+    let report = run(&Fixtures::new(), &RECORDED);
     let got: Vec<_> = report
         .families
         .iter()
@@ -47,6 +60,7 @@ fn all_six_families_verify_against_recorded_vendor_responses() {
             ("ubuntu-22-04-minimal", Status::Verified, Some("2026-11-23")),
             ("almalinux-9", Status::Verified, Some("2026-11-16")),
             ("rocky-9", Status::Verified, Some("2026-11-12")),
+            ("origin-linux-13", Status::Verified, Some("2026-12-14")),
         ]
     );
     assert!(report.all_verified());
@@ -92,8 +106,44 @@ fn reported_urls_are_dated_and_carry_the_signed_digest() {
 }
 
 #[test]
+fn our_newest_image_is_found_and_verified() {
+    let r = one(&Fixtures::new(), "origin-linux-13");
+    assert_eq!(r.verification.status, Status::Verified, "{}", reason(&r));
+    assert_eq!(r.build_date.as_deref(), Some("2026-12-14"));
+    assert_eq!(r.url, Some(format!("{ORIGIN}origin-linux-13-amd64.qcow2")));
+    assert_eq!(
+        r.sha256.as_deref(),
+        Some("dc4e10c438a8779ecc65e3018475292ef88e69e4f2c02874fa092dbf50497506")
+    );
+}
+
+#[test]
+fn a_forged_signature_on_our_image_fails() {
+    // A genuine signature, but by another key than our release key.
+    let rocky_sig = Fixtures::recorded(&format!(
+        "{ROCKY}Rocky-9-GenericCloud-Base-9.9-20261112.0.x86_64.qcow2.CHECKSUM.asc"
+    ));
+    let r = one(
+        &Fixtures::new().replace(&format!("{ORIGIN}SHA256SUMS.asc"), rocky_sig),
+        "origin-linux-13",
+    );
+    assert_eq!(r.verification.status, Status::Failed);
+    assert!(reason(&r).contains("does not match"), "{}", reason(&r));
+    assert_eq!(r.sha256, None);
+
+    // Our genuine signature, over a changed digest.
+    let url = format!("{ORIGIN}SHA256SUMS");
+    let forged = String::from_utf8(Fixtures::recorded(&url))
+        .unwrap()
+        .replace("dc4e10c4", "deadbeef");
+    let r = one(&Fixtures::new().replace(&url, forged), "origin-linux-13");
+    assert_eq!(r.verification.status, Status::Failed);
+    assert_eq!(r.sha256, None);
+}
+
+#[test]
 fn no_url_names_a_moving_build() {
-    for f in run(&Fixtures::new(), &[]).families {
+    for f in run(&Fixtures::new(), &RECORDED).families {
         let url = f.url.expect("every family has a url").to_lowercase();
         assert!(!url.contains("latest") && !url.contains("current"), "{url}");
     }
@@ -436,6 +486,38 @@ fn the_shipped_catalog_matches_the_issue() {
             ("ubuntu-22-04-minimal", "ubuntu", 4),
             ("almalinux-9", "almalinux", 10),
             ("rocky-9", "rocky", 10),
+            ("origin-linux-13", "debian", 4),
+            ("kubernetes-1-35", "debian", 10),
+            ("kubernetes-1-36", "debian", 10),
+            ("kubernetes-1-37", "debian", 10),
         ]
     );
+}
+
+#[test]
+fn our_families_read_their_signed_index_like_a_vendors() {
+    let c = catalog();
+    for slug in [
+        "origin-linux-13",
+        "kubernetes-1-35",
+        "kubernetes-1-36",
+        "kubernetes-1-37",
+    ] {
+        let Source::Vendor(v) = &c.family(slug).unwrap().source else {
+            panic!("{slug} is not a vendor source");
+        };
+        assert_eq!(v.layout, Layout::ReleaseDirs, "{slug}");
+        assert_eq!(
+            v.index_url,
+            format!("https://packages.origincloud.eu/images/{slug}/index.html")
+        );
+        assert_eq!(v.image, format!("{slug}-amd64.qcow2"));
+        assert_eq!(v.checksum_file, "SHA256SUMS", "{slug}");
+        let Some(Signature::Detached { file, key }) = &v.signature else {
+            panic!("{slug} has no detached signature");
+        };
+        assert_eq!(file, "SHA256SUMS.asc", "{slug}");
+        assert_eq!(key.file, "keys/origincloud-release.asc", "{slug}");
+        assert_eq!(key.fingerprint, "FEE6FD74A88C5DB8959F5A1B0BE6AF842E0B034A");
+    }
 }

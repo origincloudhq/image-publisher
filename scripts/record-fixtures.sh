@@ -45,3 +45,11 @@ save "$rocky"
 img=$(grep -o 'Rocky-9-GenericCloud-Base-[0-9.]*-[0-9]\{8\}\.[0-9]*\.x86_64\.qcow2"' "$root/${rocky#https://}index.html" | tr -d '"' | sort -V | tail -1)
 save "${rocky}${img}.CHECKSUM"
 save "${rocky}${img}.CHECKSUM.asc"
+
+# Origin Linux, standing for our own images: index, checksum file and
+# signature of the newest build.
+ol=https://packages.origincloud.eu/images/origin-linux-13/
+save "${ol}index.html"
+d=$(grep -o 'release-[0-9]\{8\}\(\.[0-9]*\)\?/' "$root/${ol#https://}index.html" | sort -uV | tail -1)
+save "${ol}${d}SHA256SUMS"
+save "${ol}${d}SHA256SUMS.asc"
