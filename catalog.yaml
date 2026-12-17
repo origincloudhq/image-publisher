@@ -99,6 +99,17 @@ families:
       checksum_file: SHA256SUMS
       signature: {kind: detached, file: SHA256SUMS.asc, key: *origincloud_key}
 
+  - slug: origin-linux-13-minimal
+    default_user: debian
+    boot_volume_gib: 4
+    source:
+      kind: vendor
+      layout: release_dirs
+      index_url: https://packages.origincloud.eu/images/origin-linux-13-minimal/index.html
+      image: origin-linux-13-minimal-amd64.qcow2
+      checksum_file: SHA256SUMS
+      signature: {kind: detached, file: SHA256SUMS.asc, key: *origincloud_key}
+
   - slug: kubernetes-1-35
     default_user: debian
     boot_volume_gib: 10
