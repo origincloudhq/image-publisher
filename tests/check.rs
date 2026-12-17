@@ -487,6 +487,7 @@ fn the_shipped_catalog_matches_the_issue() {
             ("almalinux-9", "almalinux", 10),
             ("rocky-9", "rocky", 10),
             ("origin-linux-13", "debian", 4),
+            ("origin-linux-13-minimal", "debian", 4),
             ("kubernetes-1-35", "debian", 10),
             ("kubernetes-1-36", "debian", 10),
             ("kubernetes-1-37", "debian", 10),
@@ -499,6 +500,7 @@ fn our_families_read_their_signed_index_like_a_vendors() {
     let c = catalog();
     for slug in [
         "origin-linux-13",
+        "origin-linux-13-minimal",
         "kubernetes-1-35",
         "kubernetes-1-36",
         "kubernetes-1-37",

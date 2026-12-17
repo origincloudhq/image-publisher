@@ -183,6 +183,7 @@ Vendor layouts:
 | `almalinux-9` | AlmaLinux 9 GenericCloud | `almalinux` | 10 GiB |
 | `rocky-9` | Rocky Linux 9 GenericCloud Base | `rocky` | 10 GiB |
 | `origin-linux-13` | [Origin Linux](https://github.com/origincloudhq/origin-linux) 13 | `debian` | 4 GiB |
+| `origin-linux-13-minimal` | Origin Linux 13, minimal | `debian` | 4 GiB |
 | `kubernetes-1-35` | Kubernetes 1.35 node image on Origin Linux | `debian` | 10 GiB |
 | `kubernetes-1-36` | Kubernetes 1.36 node image on Origin Linux | `debian` | 10 GiB |
 | `kubernetes-1-37` | Kubernetes 1.37 node image on Origin Linux | `debian` | 10 GiB |
