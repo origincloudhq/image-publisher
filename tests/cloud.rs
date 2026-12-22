@@ -94,10 +94,8 @@ fn answer(line: &str) -> String {
     }
 }
 
-#[test]
-fn publishes_lists_and_promotes_with_the_right_tokens() {
-    let (url, log) = serve(answer);
-    let cloud = Cloud::new(Config {
+fn client(url: String) -> Cloud {
+    Cloud::new(Config {
         operator_url: url.clone(),
         storage_url: url.clone(),
         metadata_url: url,
@@ -106,14 +104,50 @@ fn publishes_lists_and_promotes_with_the_right_tokens() {
         organization: "org".into(),
         probe_command: "unused".into(),
         poll_interval: Duration::from_millis(1),
-    });
-    let catalog = common::catalog();
-    let family = catalog.family("almalinux-9").unwrap();
-    let build = Build {
+    })
+}
+
+fn build() -> Build {
+    Build {
         url: "https://vendor.test/image-20261116.qcow2".into(),
         sha256: DIGEST.into(),
         date: Some("2026-11-16".into()),
-    };
+    }
+}
+
+/// The body that registers an image of the shipped catalog's `slug`.
+fn registration(slug: &str) -> serde_json::Value {
+    let (url, log) = serve(answer);
+    let catalog = common::catalog();
+    client(url)
+        .publish(catalog.family(slug).unwrap(), &build())
+        .unwrap();
+    let log = log.lock().unwrap();
+    let (_, _, body) = log
+        .iter()
+        .find(|(l, _, _)| l == "POST /v1/public-images")
+        .unwrap();
+    serde_json::from_str(body).unwrap()
+}
+
+#[test]
+fn only_a_family_with_a_config_schema_sends_its_version() {
+    let container = registration("origin-linux-13-container");
+    assert_eq!(container["config_schema_version"], 1);
+    assert_eq!(container.get("default_user"), None);
+
+    let other = registration("almalinux-9");
+    assert_eq!(other["default_user"], "almalinux");
+    assert_eq!(other.get("config_schema_version"), None);
+}
+
+#[test]
+fn publishes_lists_and_promotes_with_the_right_tokens() {
+    let (url, log) = serve(answer);
+    let cloud = client(url);
+    let catalog = common::catalog();
+    let family = catalog.family("almalinux-9").unwrap();
+    let build = build();
 
     assert_eq!(cloud.publish(family, &build).unwrap(), "img-1");
     assert_eq!(cloud.images(family).unwrap()[0].state, State::Unpromoted);

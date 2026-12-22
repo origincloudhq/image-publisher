@@ -475,22 +475,30 @@ fn the_shipped_catalog_matches_the_issue() {
     let got: Vec<_> = c
         .families
         .iter()
-        .map(|f| (f.slug.as_str(), f.default_user.as_str(), f.boot_volume_gib))
+        .map(|f| {
+            (
+                f.slug.as_str(),
+                f.default_user.as_deref(),
+                f.boot_volume_gib,
+                f.config_schema_version,
+            )
+        })
         .collect();
     assert_eq!(
         got,
         [
-            ("ubuntu-24-04", "ubuntu", 4),
-            ("ubuntu-22-04", "ubuntu", 4),
-            ("ubuntu-24-04-minimal", "ubuntu", 4),
-            ("ubuntu-22-04-minimal", "ubuntu", 4),
-            ("almalinux-9", "almalinux", 10),
-            ("rocky-9", "rocky", 10),
-            ("origin-linux-13", "debian", 4),
-            ("origin-linux-13-minimal", "debian", 4),
-            ("kubernetes-1-35", "debian", 10),
-            ("kubernetes-1-36", "debian", 10),
-            ("kubernetes-1-37", "debian", 10),
+            ("ubuntu-24-04", Some("ubuntu"), 4, None),
+            ("ubuntu-22-04", Some("ubuntu"), 4, None),
+            ("ubuntu-24-04-minimal", Some("ubuntu"), 4, None),
+            ("ubuntu-22-04-minimal", Some("ubuntu"), 4, None),
+            ("almalinux-9", Some("almalinux"), 10, None),
+            ("rocky-9", Some("rocky"), 10, None),
+            ("origin-linux-13", Some("debian"), 4, None),
+            ("origin-linux-13-minimal", Some("debian"), 4, None),
+            ("origin-linux-13-container", None, 10, Some(1)),
+            ("kubernetes-1-35", Some("debian"), 10, None),
+            ("kubernetes-1-36", Some("debian"), 10, None),
+            ("kubernetes-1-37", Some("debian"), 10, None),
         ]
     );
 }
@@ -501,6 +509,7 @@ fn our_families_read_their_signed_index_like_a_vendors() {
     for slug in [
         "origin-linux-13",
         "origin-linux-13-minimal",
+        "origin-linux-13-container",
         "kubernetes-1-35",
         "kubernetes-1-36",
         "kubernetes-1-37",
