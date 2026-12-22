@@ -144,6 +144,7 @@ After each finished run the heartbeat URL receives a `POST`. When anything needs
 - slug: almalinux-9          # the family's stable name
   default_user: almalinux
   boot_volume_gib: 10
+  # config_schema_version: 1   # only for a family with a configuration schema
   source:
     kind: vendor             # or: build
     layout: dated_files      # or: release_dirs
@@ -155,6 +156,10 @@ After each finished run the heartbeat URL receives a `POST`. When anything needs
       file: CHECKSUM.asc
       key: {file: keys/almalinux-9.asc, fingerprint: BF18AC2876178908D6E71267D36CB86CB86B3716}
 ```
+
+`config_schema_version` (an integer from 1) is for a family that has a versioned configuration schema on the platform: the version the family's images implement. It is sent with the registration; an entry without it sends none. The platform refuses a registration that lacks it for such a family, or names a version the family doesn't have, and the run reports the family as failed. So an operator creates the family and adds the schema version before the first run with the entry.
+
+`default_user` is the account instances log in as. Only an entry with a `config_schema_version` may leave it out, for an image without a login user. None is sent then, and the platform records its own default, `cloud`; the family's launch rules are what refuse a login.
 
 Two kinds of source:
 
@@ -184,6 +189,7 @@ Vendor layouts:
 | `rocky-9` | Rocky Linux 9 GenericCloud Base | `rocky` | 10 GiB |
 | `origin-linux-13` | [Origin Linux](https://github.com/origincloudhq/origin-linux) 13 | `debian` | 4 GiB |
 | `origin-linux-13-minimal` | Origin Linux 13, minimal | `debian` | 4 GiB |
+| `origin-linux-13-container` | Origin Linux 13, container OS (configuration schema version 1) | none | 10 GiB |
 | `kubernetes-1-35` | Kubernetes 1.35 node image on Origin Linux | `debian` | 10 GiB |
 | `kubernetes-1-36` | Kubernetes 1.36 node image on Origin Linux | `debian` | 10 GiB |
 | `kubernetes-1-37` | Kubernetes 1.37 node image on Origin Linux | `debian` | 10 GiB |

@@ -30,8 +30,16 @@ pub struct Catalog {
 pub struct Family {
     /// The stable family name, such as `ubuntu-24-04`.
     pub slug: String,
-    pub default_user: String,
+    /// The account instances log in as. Only an entry with a
+    /// `config_schema_version` may leave it out: its image may have none.
+    #[serde(default)]
+    pub default_user: Option<String>,
     pub boot_volume_gib: u32,
+    /// The version of the family's configuration schema its images implement,
+    /// for a family that has one. The platform refuses to register an image
+    /// of such a family without it, and of any other family with it.
+    #[serde(default)]
+    pub config_schema_version: Option<u32>,
     pub source: Source,
 }
 
@@ -169,8 +177,17 @@ impl Catalog {
             if !seen.insert(&f.slug) {
                 bail!("family {} appears twice", f.slug);
             }
-            if f.default_user.trim().is_empty() {
-                bail!("{}: default_user is empty", f.slug);
+            match &f.default_user {
+                Some(user) if user.trim().is_empty() => {
+                    bail!("{}: default_user is empty", f.slug);
+                }
+                None if f.config_schema_version.is_none() => {
+                    bail!("{}: default_user is missing", f.slug);
+                }
+                _ => {}
+            }
+            if f.config_schema_version == Some(0) {
+                bail!("{}: config_schema_version must be at least 1", f.slug);
             }
             if f.boot_volume_gib == 0 {
                 bail!("{}: boot_volume_gib must be at least 1", f.slug);
@@ -260,6 +277,37 @@ families:
             parse(&FAMILY.replace("boot_volume_gib: 4", "boot_volume_gib: 4\n    size: 1"))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_config_schema_version_is_optional_and_from_1() {
+        let with = |value: &str| {
+            parse(&FAMILY.replace(
+                "boot_volume_gib: 4",
+                &format!("boot_volume_gib: 4\n    config_schema_version: {value}"),
+            ))
+        };
+        let none = parse(FAMILY).unwrap();
+        assert_eq!(none.families[0].config_schema_version, None);
+        let one = with("1").unwrap();
+        assert_eq!(one.families[0].config_schema_version, Some(1));
+        for value in ["0", "-1", "1.5", "one", "'1'"] {
+            assert!(with(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn only_a_family_with_a_config_schema_may_leave_out_default_user() {
+        let without = FAMILY.replace("    default_user: u\n", "");
+        let err = parse(&without).unwrap_err();
+        assert!(format!("{err:#}").contains("default_user"), "{err:#}");
+        let schema = without.replace(
+            "boot_volume_gib: 4",
+            "boot_volume_gib: 4\n    config_schema_version: 1",
+        );
+        assert_eq!(parse(&schema).unwrap().families[0].default_user, None);
+        let empty = FAMILY.replace("default_user: u", "default_user: ''");
+        assert!(parse(&empty).is_err());
     }
 
     #[test]

@@ -110,6 +110,18 @@ families:
       checksum_file: SHA256SUMS
       signature: {kind: detached, file: SHA256SUMS.asc, key: *origincloud_key}
 
+  # A container OS: no login user. Its family has a configuration schema.
+  - slug: origin-linux-13-container
+    boot_volume_gib: 10
+    config_schema_version: 1
+    source:
+      kind: vendor
+      layout: release_dirs
+      index_url: https://packages.origincloud.eu/images/origin-linux-13-container/index.html
+      image: origin-linux-13-container-amd64.qcow2
+      checksum_file: SHA256SUMS
+      signature: {kind: detached, file: SHA256SUMS.asc, key: *origincloud_key}
+
   - slug: kubernetes-1-35
     default_user: debian
     boot_volume_gib: 10

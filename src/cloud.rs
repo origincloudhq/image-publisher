@@ -414,7 +414,7 @@ impl Platform for Cloud {
             Some(date) => format!("{} ({date})", family.slug),
             None => family.slug.clone(),
         };
-        let body = json!({
+        let mut body = json!({
             "snapshot_org_id": self.config.organization,
             "description": description,
             "root_device_name": "vda",
@@ -424,10 +424,17 @@ impl Platform for Cloud {
                 "snapshot_id": snapshot_id,
             }],
             "family": family.slug,
-            "default_user": family.default_user,
             "source_uri": build.url,
             "source_sha256": digest,
         });
+        // Left out, not sent as null: the platform then applies its default
+        // user, and refuses a schema version for a family without a schema.
+        if let Some(user) = &family.default_user {
+            body["default_user"] = json!(user);
+        }
+        if let Some(version) = family.config_schema_version {
+            body["config_schema_version"] = json!(version);
+        }
         // Not repeated: it has no request id, so a repeat could register twice.
         let image: Image = self
             .send(Service::Operator, Request::Post(&body), "/v1/public-images")
