@@ -133,7 +133,7 @@ fn registration(slug: &str) -> serde_json::Value {
 #[test]
 fn only_a_family_with_a_config_schema_sends_its_version() {
     let container = registration("origin-linux-13-container");
-    assert_eq!(container["config_schema_version"], 1);
+    assert_eq!(container["config_schema_version"], 2);
     assert_eq!(container.get("default_user"), None);
 
     let other = registration("almalinux-9");

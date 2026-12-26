@@ -113,7 +113,7 @@ families:
   # A container OS: no login user. Its family has a configuration schema.
   - slug: origin-linux-13-container
     boot_volume_gib: 10
-    config_schema_version: 1
+    config_schema_version: 2
     source:
       kind: vendor
       layout: release_dirs
