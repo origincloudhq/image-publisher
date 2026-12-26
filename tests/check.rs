@@ -495,7 +495,7 @@ fn the_shipped_catalog_matches_the_issue() {
             ("rocky-9", Some("rocky"), 10, None),
             ("origin-linux-13", Some("debian"), 4, None),
             ("origin-linux-13-minimal", Some("debian"), 4, None),
-            ("origin-linux-13-container", None, 10, Some(1)),
+            ("origin-linux-13-container", None, 10, Some(2)),
             ("kubernetes-1-35", Some("debian"), 10, None),
             ("kubernetes-1-36", Some("debian"), 10, None),
             ("kubernetes-1-37", Some("debian"), 10, None),
